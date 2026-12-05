@@ -168,7 +168,9 @@ typedef NS_OPTIONS(NSUInteger, ENRMDirtyFlags) {
   _state = std::static_pointer_cast<const EnrichedMarkdownTextShadowNode::ConcreteState>(state);
 
   if (oldState == nullptr) {
-    [self requestHeightUpdate];
+    // Publish weak view ref for streaming fast-path without bumping
+    // _heightUpdateCounter so Yoga doesn't run a redundant second measure pass.
+    _state->updateState(EnrichedMarkdownTextState(_heightUpdateCounter, facebook::react::wrapManagedObjectWeakly(self)));
   }
 }
 
@@ -683,6 +685,7 @@ typedef NS_OPTIONS(NSUInteger, ENRMDirtyFlags) {
   _writingDirectionMode = ENRMWritingDirectionModeFirstStrong;
   _renderedStyleFingerprint = 0;
   _pendingStyleFingerprint = 0;
+  _heightUpdateCounter = 0;
   _contextMenuItemTexts = nil;
   _contextMenuItemIcons = nil;
   _fontScaleObserver.allowFontScaling = resetProps->allowFontScaling;

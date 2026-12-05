@@ -6,6 +6,7 @@
 #import "ENRMImageAttachment.h"
 #import "ENRMMarkdownParser.h"
 #import "ENRMMarkedRanges.h"
+#import "ENRMRenderedSegmentCache.h"
 #import "ENRMTailFadeInAnimator.h"
 #import "ENRMTextInteractionUtils.h"
 #import "ENRMTextRenderer.h"
@@ -121,6 +122,11 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
 
   size_t _renderedStyleFingerprint;
   size_t _pendingStyleFingerprint;
+  size_t _pendingRenderStyleFingerprint;
+
+  CGFloat _lastLayoutWidth;
+  BOOL _segmentsLayoutDirty;
+  BOOL _laidOutWhileDetached;
 
   NSArray<NSString *> *_contextMenuItemTexts;
   NSArray<NSString *> *_contextMenuItemIcons;
@@ -139,6 +145,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
 
   NSArray<ENRMMarkedRange *> *_markedRanges;
   RCTUIColor *_markColor;
+  SharedColor _selectionColor;
 }
 
 + (ComponentDescriptorProvider)componentDescriptorProvider
@@ -170,6 +177,9 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
     _segmentViews = [NSMutableArray array];
     _segmentSignatures = [NSMutableArray array];
     _dirtyFlags = ENRMDirtyNone;
+    _lastLayoutWidth = -1;
+    _segmentsLayoutDirty = YES;
+    _laidOutWhileDetached = NO;
     [self configureSegmentViewRegistry];
 
     _renderCoordinator =
@@ -405,6 +415,17 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
     }
   }];
 
+  if (applyFrames) {
+    if (width > 0) {
+      _lastLayoutWidth = width;
+      _segmentsLayoutDirty = NO;
+      _laidOutWhileDetached = (self.window == nil);
+    } else {
+      _lastLayoutWidth = -1;
+      _segmentsLayoutDirty = YES;
+    }
+  }
+
   return CGSizeMake(maxContentWidth, yOffset);
 }
 
@@ -457,7 +478,9 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   _state = std::static_pointer_cast<const EnrichedMarkdownShadowNode::ConcreteState>(state);
 
   if (oldState == nullptr) {
-    [self requestHeightUpdate];
+    // Publish weak view ref for streaming fast-path without bumping
+    // _heightUpdateCounter so Yoga doesn't run a redundant second measure pass.
+    _state->updateState(EnrichedMarkdownState(_heightUpdateCounter, facebook::react::wrapManagedObjectWeakly(self)));
   }
 }
 
@@ -557,6 +580,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   }
 
   if (self.bounds.size.width > 0) {
+    _segmentsLayoutDirty = YES;
     [self setNeedsLayout];
     CGSize measured = [self measureSize:self.bounds.size.width];
     if (needsHeightUpdate(measured, self.bounds)) {
@@ -577,6 +601,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   ENRMMd4cFlags *md4cFlags = [_md4cFlags copy];
 
   BOOL allowFontScaling = _fontScaleObserver.allowFontScaling;
+  CGFloat effectiveFontScale = allowFontScaling ? _fontScaleObserver.effectiveFontScale : 1.0;
   CGFloat maxFontSizeMultiplier = _maxFontSizeMultiplier;
   BOOL allowTrailingMargin = _allowTrailingMargin;
   BOOL streamingAnimation = _streamingAnimation;
@@ -585,6 +610,36 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   NSLineBreakStrategy lineBreakStrategy = _lineBreakStrategy;
   ENRMWritingDirectionMode writingDirectionMode = _writingDirectionMode;
   NSWritingDirection resolvedLayoutDirection = _resolvedLayoutDirection;
+  size_t renderStyleFingerprint = _pendingRenderStyleFingerprint;
+
+  const BOOL useSegmentCache = !streamingAnimation && markdownString.length > 0 && renderStyleFingerprint != 0;
+  RenderedSegmentCacheKey segCacheKey{};
+  if (useSegmentCache) {
+    segCacheKey = RenderedSegmentCacheKey{
+        .markdown = std::string(markdownString.UTF8String ?: ""),
+        .renderStyleFingerprint = renderStyleFingerprint,
+        .allowTrailingMargin = (bool)allowTrailingMargin,
+        .allowFontScaling = (bool)allowFontScaling,
+        .maxFontSizeMultiplier = maxFontSizeMultiplier,
+        .fontScale = effectiveFontScale,
+        .md4cFlagsUnderline = (bool)md4cFlags.underline,
+        .md4cFlagsSuperscript = (bool)md4cFlags.superscript,
+        .md4cFlagsSubscript = (bool)md4cFlags.subscript,
+        .md4cFlagsHighlight = (bool)md4cFlags.highlight,
+        .md4cFlagsLatexMath = (bool)md4cFlags.latexMath,
+        .md4cFlagsHardSoftBreaks = (bool)md4cFlags.hardSoftBreaks,
+        .lineBreakStrategy = (NSUInteger)lineBreakStrategy,
+        .writingDirectionMode = (NSInteger)writingDirectionMode,
+        .resolvedLayoutDirection = (NSInteger)resolvedLayoutDirection,
+    };
+    NSArray<ENRMRenderedSegment *> *cachedSegments = RenderedSegmentCache::shared().get(segCacheKey);
+    if (cachedSegments != nil) {
+      [_renderCoordinator invalidate];
+      _renderedStyleFingerprint = _pendingStyleFingerprint;
+      [self applyRenderedSegments:cachedSegments renderedMarkdown:markdownString endsInsideOpenCodeFence:NO];
+      return;
+    }
+  }
 
   __block NSArray<ENRMRenderedSegment *> *renderedSegments = nil;
   __block NSString *renderableMarkdown = nil;
@@ -613,6 +668,9 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
             ENRMApplyWritingDirectionMode(segment.textResult.attributedText, writingDirectionMode,
                                           resolvedLayoutDirection);
           }
+        }
+        if (useSegmentCache) {
+          RenderedSegmentCache::shared().set(segCacheKey, renderedSegments);
         }
         return YES;
       }
@@ -736,17 +794,19 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
 
   // Re-rendered segments come back unmarked.
   [self applyMarkedRanges];
+  _segmentsLayoutDirty = YES;
 
   if (self.bounds.size.width > 0) {
-    [self setNeedsLayout];
+    CGSize contentSize = [self computeSegmentLayoutForWidth:self.bounds.size.width applyFrames:YES];
 
     if (forceHeightUpdate || segmentTopologyChanged) {
-      [self computeSegmentLayoutForWidth:self.bounds.size.width applyFrames:YES];
-      [self layoutIfNeeded];
       [self requestHeightUpdate];
     } else {
-      CGSize measured = [self measureSize:self.bounds.size.width];
-      if (needsHeightUpdate(measured, self.bounds)) {
+      CGFloat scale = RCTScreenScale();
+      CGFloat measuredHeight = contentSize.height > 0
+                                   ? ceil(contentSize.height * scale) / scale
+                                   : UIFontLineHeight([UIFont systemFontOfSize:16.0]);
+      if (needsHeightUpdate(CGSizeMake(self.bounds.size.width, measuredHeight), self.bounds)) {
         [self requestHeightUpdate];
       }
     }
@@ -763,8 +823,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   view.textView.selectable = _selectable;
   [view applyAttributedText:segment.attributedText context:segment.context];
 
-  const auto &selectionProps = *std::static_pointer_cast<EnrichedMarkdownProps const>(self->_props);
-  ENRMApplySelectionColor(view.textView, selectionProps.selectionColor);
+  ENRMApplySelectionColor(view.textView, _selectionColor);
 }
 
 - (EnrichedMarkdownInternalText *)createTextViewForRenderedSegment:(ENRMRenderResult *)segment
@@ -914,7 +973,12 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
 - (void)layoutSubviews
 {
   [super layoutSubviews];
-  [self computeSegmentLayoutForWidth:self.bounds.size.width applyFrames:YES];
+  CGFloat width = self.bounds.size.width;
+  CGFloat pixelEpsilon = 0.5 / RCTScreenScale();
+  if (!_segmentsLayoutDirty && _lastLayoutWidth > 0 && fabs(width - _lastLayoutWidth) < pixelEpsilon) {
+    return;
+  }
+  [self computeSegmentLayoutForWidth:width applyFrames:YES];
 }
 
 - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &)oldProps
@@ -1073,6 +1137,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   }
 
   if (newViewProps.selectionColor != oldViewProps.selectionColor) {
+    _selectionColor = newViewProps.selectionColor;
     for (RCTUIView *segment in _segmentViews) {
       if ([segment isKindOfClass:[EnrichedMarkdownInternalText class]]) {
         ENRMPlatformTextView *tv = ((EnrichedMarkdownInternalText *)segment).textView;
@@ -1107,6 +1172,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   if (_dirtyFlags & ENRMDirtyRender) {
     _pendingStyleFingerprint =
         computeStyleFingerprint(newViewProps.markdownStyle) ^ std::hash<bool>{}(newViewProps.allowTrailingMargin);
+    _pendingRenderStyleFingerprint = computeRenderStyleFingerprint(newViewProps.markdownStyle);
     NSString *markdownString = [[NSString alloc] initWithUTF8String:newViewProps.markdown.c_str()];
     [self renderMarkdownContent:markdownString];
     _dirtyFlags &= ~ENRMDirtyRender;
@@ -1119,7 +1185,8 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
 {
   [super didMoveToWindow];
 
-  if (self.window && _renderedMarkdown != nil) {
+  if (self.window && _renderedMarkdown != nil && _laidOutWhileDetached) {
+    _laidOutWhileDetached = NO;
     for (RCTUIView *segment in _segmentViews) {
       if ([segment isKindOfClass:[EnrichedMarkdownInternalText class]]) {
         EnrichedMarkdownInternalText *textSegment = (EnrichedMarkdownInternalText *)segment;
@@ -1127,9 +1194,15 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
       }
     }
 
-    CGSize measured = [self measureSize:self.bounds.size.width];
-    if (needsHeightUpdate(measured, self.bounds)) {
-      [self requestHeightUpdate];
+    if (self.bounds.size.width > 0) {
+      CGSize contentSize = [self computeSegmentLayoutForWidth:self.bounds.size.width applyFrames:YES];
+      CGFloat scale = RCTScreenScale();
+      CGFloat measuredHeight = contentSize.height > 0
+                                   ? ceil(contentSize.height * scale) / scale
+                                   : UIFontLineHeight([UIFont systemFontOfSize:16.0]);
+      if (needsHeightUpdate(CGSizeMake(self.bounds.size.width, measuredHeight), self.bounds)) {
+        [self requestHeightUpdate];
+      }
     }
   }
 }
@@ -1167,10 +1240,16 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   _writingDirectionMode = ENRMWritingDirectionModeFirstStrong;
   _renderedStyleFingerprint = 0;
   _pendingStyleFingerprint = 0;
+  _pendingRenderStyleFingerprint = 0;
+  _heightUpdateCounter = 0;
+  _lastLayoutWidth = -1;
+  _segmentsLayoutDirty = YES;
+  _laidOutWhileDetached = NO;
   _contextMenuItemTexts = nil;
   _contextMenuItemIcons = nil;
   _markedRanges = nil;
   _markColor = nil;
+  _selectionColor = {};
   _fontScaleObserver.allowFontScaling = resetProps->allowFontScaling;
   _accessibilityLabels = nil;
   _spoilerOverlay =

@@ -3,6 +3,7 @@
 #import "ENRMCodeBlockContainerView.h"
 #import "ENRMFeatureFlags.h"
 #import "ENRMMarkdownParser.h"
+#import "ENRMRenderedSegmentCache.h"
 #import "ENRMTextRenderer.h"
 #import "ENRMTextViewSetup.h"
 #import "ImageRequestHeaderUtils.h"
@@ -245,24 +246,54 @@ static inline CGSize ENRMMeasureSegmentedMarkdownViewFree(const PropsT &typedPro
 
     StyleConfig *config = ENRMStyleConfigFromProps(typedProps, fontScale);
 
-    ENRMMd4cFlags *flags = ENRMMd4cFlagsFromProps(typedProps.md4cFlags);
-    ENRMMarkdownParser *parser = [[ENRMMarkdownParser alloc] init];
-    MarkdownASTNode *ast = [parser parseMarkdown:markdown flags:flags];
-    if (!ast) {
-      return fallback;
-    }
-
     NSLineBreakStrategy lineBreakStrategy =
         ENRMResolveLineBreakStrategy([[NSString alloc] initWithUTF8String:typedProps.lineBreakStrategyIOS.c_str()]);
     ENRMWritingDirectionMode writingDirectionMode =
         ENRMResolveWritingDirectionMode([[NSString alloc] initWithUTF8String:typedProps.writingDirection.c_str()]);
 
-    NSArray<ENRMRenderedSegment *> *segments =
-        ENRMRenderSegmentsFromAST(ast, config, typedProps.allowTrailingMargin, typedProps.allowFontScaling,
-                                  typedProps.maxFontSizeMultiplier, lineBreakStrategy);
-    for (ENRMRenderedSegment *segment in segments) {
-      if (segment.kind == ENRMSegmentKindText && segment.textResult) {
-        ENRMApplyWritingDirectionMode(segment.textResult.attributedText, writingDirectionMode, resolvedLayoutDirection);
+    NSArray<ENRMRenderedSegment *> *segments = nil;
+    facebook::react::RenderedSegmentCacheKey segCacheKey{};
+    const bool useSegmentCache = !typedProps.streamingAnimation;
+    if (useSegmentCache) {
+      segCacheKey = facebook::react::RenderedSegmentCacheKey{
+          .markdown = typedProps.markdown,
+          .renderStyleFingerprint = facebook::react::computeRenderStyleFingerprint(typedProps.markdownStyle),
+          .allowTrailingMargin = typedProps.allowTrailingMargin,
+          .allowFontScaling = typedProps.allowFontScaling,
+          .maxFontSizeMultiplier = typedProps.maxFontSizeMultiplier,
+          .fontScale = fontScale,
+          .md4cFlagsUnderline = typedProps.md4cFlags.underline,
+          .md4cFlagsSuperscript = typedProps.md4cFlags.superscript,
+          .md4cFlagsSubscript = typedProps.md4cFlags.subscript,
+          .md4cFlagsHighlight = typedProps.md4cFlags.highlight,
+          .md4cFlagsLatexMath = typedProps.md4cFlags.latexMath,
+          .md4cFlagsHardSoftBreaks = typedProps.md4cFlags.hardSoftBreaks,
+          .lineBreakStrategy = (NSUInteger)lineBreakStrategy,
+          .writingDirectionMode = (NSInteger)writingDirectionMode,
+          .resolvedLayoutDirection = (NSInteger)resolvedLayoutDirection,
+      };
+      segments = facebook::react::RenderedSegmentCache::shared().get(segCacheKey);
+    }
+
+    if (!segments) {
+      ENRMMd4cFlags *flags = ENRMMd4cFlagsFromProps(typedProps.md4cFlags);
+      ENRMMarkdownParser *parser = [[ENRMMarkdownParser alloc] init];
+      MarkdownASTNode *ast = [parser parseMarkdown:markdown flags:flags];
+      if (!ast) {
+        return fallback;
+      }
+
+      segments = ENRMRenderSegmentsFromAST(ast, config, typedProps.allowTrailingMargin, typedProps.allowFontScaling,
+                                           typedProps.maxFontSizeMultiplier, lineBreakStrategy);
+      for (ENRMRenderedSegment *segment in segments) {
+        if (segment.kind == ENRMSegmentKindText && segment.textResult) {
+          ENRMApplyWritingDirectionMode(segment.textResult.attributedText, writingDirectionMode,
+                                        resolvedLayoutDirection);
+        }
+      }
+
+      if (useSegmentCache) {
+        facebook::react::RenderedSegmentCache::shared().set(segCacheKey, segments);
       }
     }
 

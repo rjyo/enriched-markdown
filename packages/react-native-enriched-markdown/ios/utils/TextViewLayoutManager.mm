@@ -155,6 +155,10 @@
 
 - (void)setConfig:(StyleConfig *)config
 {
+  if (config == self.config) {
+    return;
+  }
+
   // We use the same key but clear dependencies first to ensure no stale pointers exist
   objc_setAssociatedObject(self, kCodeBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   objc_setAssociatedObject(self, kCodeBlockBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
