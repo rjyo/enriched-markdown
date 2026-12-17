@@ -10,6 +10,7 @@ import android.text.Layout
 import android.util.AttributeSet
 import android.util.Log
 import android.util.TypedValue
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.uimanager.StateWrapper
@@ -396,6 +397,19 @@ class EnrichedMarkdownText
     private fun stopSpoilerAnimations() {
       spoilerOverlayDrawer?.stop()
       spoilerOverlayDrawer = null
+    }
+
+    /**
+     * A link owns its long press (LinkLongPressMovementMethod fires the link's
+     * own): skip the TextView's, which would start a text selection behind the
+     * link's menu. Only the haptic stays.
+     */
+    override fun performLongClick(): Boolean {
+      if ((movementMethod as? LinkLongPressMovementMethod)?.isLinkTouchActive == true) {
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        return true
+      }
+      return super.performLongClick()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

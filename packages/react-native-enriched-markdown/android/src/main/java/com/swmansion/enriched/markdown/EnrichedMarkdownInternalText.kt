@@ -6,6 +6,7 @@ import android.os.Build
 import android.text.Layout
 import android.text.Spannable
 import android.util.AttributeSet
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
 import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
@@ -161,6 +162,19 @@ class EnrichedMarkdownInternalText
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
       super.onLayout(changed, left, top, right, bottom)
       if (changed) refreshSelectionControllers()
+    }
+
+    /**
+     * A link owns its long press (LinkLongPressMovementMethod fires the link's
+     * own): skip the TextView's, which would start a text selection behind the
+     * link's menu. Only the haptic stays.
+     */
+    override fun performLongClick(): Boolean {
+      if ((movementMethod as? LinkLongPressMovementMethod)?.isLinkTouchActive == true) {
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        return true
+      }
+      return super.performLongClick()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
