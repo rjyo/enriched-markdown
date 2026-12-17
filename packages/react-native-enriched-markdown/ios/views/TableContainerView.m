@@ -303,6 +303,9 @@ static void ENRMTableComputeLayout(NSArray<NSArray<TableCellData *> *> *rows, NS
   };
   iosGridView.onLinkLongTap = ^(NSString *url) {
     TableContainerView *strongSelf = weakSelf;
+    // A link with its own menu opens that (the context menu interaction) instead.
+    if (strongSelf.linkMenuProvider && strongSelf.linkMenuProvider(url))
+      return;
     if (strongSelf && strongSelf.onLinkLongPress)
       strongSelf.onLinkLongPress(url);
   };
@@ -479,6 +482,17 @@ static void ENRMTableComputeLayout(NSArray<NSArray<TableCellData *> *> *rows, NS
 - (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
                         configurationForMenuAtLocation:(CGPoint)location
 {
+  ENRMTableIOSGridView *grid = (ENRMTableIOSGridView *)_gridContainer;
+  NSString *url = self.linkMenuProvider ? [grid linkURLAtPoint:location] : nil;
+  UIMenu *linkMenu = url ? self.linkMenuProvider(url) : nil;
+  if (linkMenu) {
+    // The identifier carries the press point, so the preview lifts just that cell.
+    return [UIContextMenuConfiguration
+        configurationWithIdentifier:[NSValue valueWithCGPoint:location]
+                    previewProvider:nil
+                     actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) { return linkMenu; }];
+  }
+
   return [UIContextMenuConfiguration
       configurationWithIdentifier:nil
                   previewProvider:nil
@@ -497,6 +511,36 @@ static void ENRMTableComputeLayout(NSArray<NSArray<TableCellData *> *> *rows, NS
 
                      return [UIMenu menuWithTitle:@"" children:@[ copyPlainText, copyMarkdown ]];
                    }];
+}
+
+/// A link's menu lifts the cell it sits in, not the whole table.
+- (UITargetedPreview *)linkCellPreviewForConfiguration:(UIContextMenuConfiguration *)configuration
+{
+  id identifier = configuration.identifier;
+  if (![identifier isKindOfClass:[NSValue class]])
+    return nil;
+  ENRMTableIOSGridView *grid = (ENRMTableIOSGridView *)_gridContainer;
+  CGRect cell = [grid cellRectAtPoint:[(NSValue *)identifier CGPointValue]];
+  if (CGRectIsNull(cell) || !grid.window)
+    return nil;
+  UIPreviewParameters *parameters = [UIPreviewParameters new];
+  parameters.visiblePath = [UIBezierPath bezierPathWithRoundedRect:cell cornerRadius:6];
+  parameters.backgroundColor = grid.backgroundColor ?: [UIColor clearColor];
+  return [[UITargetedPreview alloc] initWithView:grid parameters:parameters];
+}
+
+- (UITargetedPreview *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+                                configuration:(UIContextMenuConfiguration *)configuration
+             highlightPreviewForItemWithIdentifier:(id<NSCopying>)identifier
+{
+  return [self linkCellPreviewForConfiguration:configuration];
+}
+
+- (UITargetedPreview *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+                                configuration:(UIContextMenuConfiguration *)configuration
+             dismissalPreviewForItemWithIdentifier:(id<NSCopying>)identifier
+{
+  return [self linkCellPreviewForConfiguration:configuration];
 }
 #endif // !TARGET_OS_OSX
 

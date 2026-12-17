@@ -29,6 +29,7 @@
 #import "FontUtils.h"
 #import "HeightUpdateUtils.h"
 #import "LastElementUtils.h"
+#import "LinkMenuUtils.h"
 #import "LinkTapUtils.h"
 #import "MarkdownASTNode.h"
 #import "MarkdownAccessibilityElementBuilder.h"
@@ -130,6 +131,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
 
   NSArray<NSString *> *_contextMenuItemTexts;
   NSArray<NSString *> *_contextMenuItemIcons;
+  NSArray<ENRMLinkMenuItem *> *_linkMenuItems;
   ENRMSelectionMenuConfig _selectionMenuConfig;
   ENRMAccessibilityLabels *_accessibilityLabels;
   ENRMSelectionMenuLabels _selectionMenuLabels;
@@ -888,6 +890,13 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
       [strongSelf emitLinkLongPress:url];
   };
 
+#if !TARGET_OS_OSX
+  tableView.linkMenuProvider = ^UIMenu *(NSString *url) {
+    EnrichedMarkdown *strongSelf = weakSelf;
+    return strongSelf ? [strongSelf linkMenuForURL:url] : nil;
+  };
+#endif
+
   [tableView applyTableNode:tableSegment.tableNode];
 
   return tableView;
@@ -1093,6 +1102,10 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
     _contextMenuItemIcons = ENRMContextMenuIconsFromItems(newViewProps.contextMenuItems);
   }
 
+  if (ENRMLinkMenuItemsChanged(oldViewProps.linkMenuItems, newViewProps.linkMenuItems)) {
+    _linkMenuItems = ENRMLinkMenuItemsFromProps(newViewProps.linkMenuItems);
+  }
+
   _selectionMenuLabels = ENRMParseSelectionMenuLabels(newViewProps.selectionMenuConfig);
   _selectionMenuConfig =
       ENRMBuildSelectionMenuConfig(_selectionMenuLabels, newViewProps.selectionMenuConfig.copyAsMarkdown,
@@ -1247,6 +1260,7 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
   _laidOutWhileDetached = NO;
   _contextMenuItemTexts = nil;
   _contextMenuItemIcons = nil;
+  _linkMenuItems = nil;
   _markedRanges = nil;
   _markColor = nil;
   _selectionColor = {};
@@ -1347,6 +1361,24 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
   if (emitter)
     emitter->onLinkLongPress({.url = std::string(url.UTF8String)});
 }
+
+- (void)emitLinkMenuItemPress:(NSString *)itemId url:(NSString *)url
+{
+  auto emitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(_eventEmitter);
+  if (emitter)
+    emitter->onLinkMenuItemPress({.url = std::string(url.UTF8String), .id = std::string(itemId.UTF8String)});
+}
+
+#if !TARGET_OS_OSX
+/// The `linkMenuItems` menu for a link, or nil when no row applies to it.
+- (UIMenu *)linkMenuForURL:(NSString *)url
+{
+  __weak EnrichedMarkdown *weakSelf = self;
+  return ENRMBuildLinkMenu(_linkMenuItems, url, ^(NSString *linkURL, NSString *itemId) {
+    [weakSelf emitLinkMenuItemPress:itemId url:linkURL];
+  });
+}
+#endif
 
 - (void)emitTaskListItemPress:(NSInteger)index checked:(BOOL)checked text:(NSString *)text
 {
@@ -1532,6 +1564,30 @@ static NSArray<ENRMMarkedRange *> *ENRMMarkedRangesFromProps(
 
   [self emitLinkLongPress:urlString];
   return NO;
+}
+
+// With this implemented, UIKit asks it (not shouldInteractWithURL:) for a text
+// item's long-press menu. A link `linkMenuItems` applies to gets that menu,
+// lifted from the link; anything else keeps the old outcomes: the system
+// preview and menu, or onLinkLongPress and no menu.
+- (UITextItemMenuConfiguration *)textView:(UITextView *)textView
+             menuConfigurationForTextItem:(UITextItem *)textItem
+                              defaultMenu:(UIMenu *)defaultMenu API_AVAILABLE(ios(17.0))
+{
+  UITextItemMenuConfiguration *systemMenu =
+      [UITextItemMenuConfiguration configurationWithPreview:[UITextItemMenuPreview defaultPreview] menu:defaultMenu];
+  if (textItem.contentType != UITextItemContentTypeLink)
+    return systemMenu;
+
+  NSString *urlString = linkURLAtRange(textView, textItem.range);
+  UIMenu *menu = urlString ? [self linkMenuForURL:urlString] : nil;
+  if (menu)
+    return [UITextItemMenuConfiguration configurationWithMenu:menu];
+  if (!urlString || _enableLinkPreview)
+    return systemMenu;
+
+  [self emitLinkLongPress:urlString];
+  return nil;
 }
 #endif
 

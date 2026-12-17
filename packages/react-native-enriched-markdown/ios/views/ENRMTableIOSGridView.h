@@ -33,6 +33,12 @@ typedef void (^ENRMTableIOSLinkBlock)(NSString *url);
 
 - (void)fadeInRowsFrom:(NSUInteger)startRow duration:(NSTimeInterval)duration;
 
+/// The link URL drawn at `point`, or nil.
+- (nullable NSString *)linkURLAtPoint:(CGPoint)point;
+
+/// The cell under `point`, or CGRectNull.
+- (CGRect)cellRectAtPoint:(CGPoint)point;
+
 @end
 
 NS_ASSUME_NONNULL_END

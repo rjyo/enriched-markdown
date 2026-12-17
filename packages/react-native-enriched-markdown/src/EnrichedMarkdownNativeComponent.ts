@@ -295,6 +295,22 @@ export interface MarkPressEvent {
   id: string;
 }
 
+export interface LinkMenuItemConfig {
+  id: string;
+  title: string;
+  /** An image in the app's asset catalog (drawn as a template, tinted like
+   * the menu's own icons), else an SF Symbol name. */
+  icon?: string;
+  /** The row shows only for links whose URL is exactly one of these (as the
+   * link events report it); empty shows it for every link. */
+  urls?: ReadonlyArray<string>;
+}
+
+export interface LinkMenuItemPressEvent {
+  url: string;
+  id: string;
+}
+
 export interface AccessibilityLabelsListProps {
   bulletPoint: string;
   nestedBulletPoint: string;
@@ -524,6 +540,18 @@ export interface NativeProps extends ViewProps {
    * Fired when a marked range is tapped.
    */
   onMarkPress?: CodegenTypes.BubblingEventHandler<MarkPressEvent>;
+  /**
+   * Long-pressing a link opens a native menu of these rows (iOS 17+), lifted
+   * from the link like the system's own link menu, in place of the preview and
+   * `onLinkLongPress`. A link no row applies to falls back to those.
+   * @platform ios
+   */
+  linkMenuItems?: ReadonlyArray<Readonly<LinkMenuItemConfig>>;
+  /**
+   * Fired when a `linkMenuItems` row is picked, with the link's URL.
+   * @platform ios
+   */
+  onLinkMenuItemPress?: CodegenTypes.BubblingEventHandler<LinkMenuItemPressEvent>;
   /**
    * Sets the text break strategy on Android (API 23+).
    * @default 'highQuality'

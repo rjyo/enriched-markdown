@@ -40,6 +40,12 @@ typedef void (^TableLinkPressBlock)(NSString *url);
 @property (nonatomic, copy, nullable) TableLinkPressBlock onLinkPress;
 @property (nonatomic, copy, nullable) TableLinkPressBlock onLinkLongPress;
 
+#if !TARGET_OS_OSX
+/// The menu a long-pressed link in a cell opens, or nil for none (the table's
+/// own Copy menu and onLinkLongPress then stay as they were).
+@property (nonatomic, copy, nullable) UIMenu *_Nullable (^linkMenuProvider)(NSString *url);
+#endif
+
 @property (nonatomic, assign) BOOL enableLinkPreview;
 
 @property (nonatomic, assign) ENRMWritingDirectionMode writingDirectionMode;

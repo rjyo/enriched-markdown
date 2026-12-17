@@ -254,6 +254,13 @@ class EnrichedMarkdownManager :
     view.setContextMenuItems(parseContextMenuItems(value))
   }
 
+  // iOS only: Android keeps onLinkLongPress for a long-pressed link.
+  @ReactProp(name = "linkMenuItems")
+  override fun setLinkMenuItems(
+    view: EnrichedMarkdown?,
+    value: ReadableArray?,
+  ) = Unit
+
   @ReactProp(name = "markedRanges")
   override fun setMarkedRanges(
     view: EnrichedMarkdown?,

@@ -186,6 +186,15 @@ static NSString *linkInAttributedString(NSAttributedString *text, CGRect textRec
   return linkInAttributedString(text, textRect, point);
 }
 
+- (CGRect)cellRectAtPoint:(CGPoint)point
+{
+  CGFloat rowY, rowH, colX, colW;
+  NSAttributedString *text;
+  if (![self cellAtPoint:point rowOrigin:&rowY rowHeight:&rowH colOrigin:&colX colWidth:&colW cellText:&text])
+    return CGRectNull;
+  return CGRectMake(colX, rowY, colW, rowH);
+}
+
 #pragma mark - Gesture handlers
 
 - (void)handleLinkGesture:(UIGestureRecognizer *)recognizer block:(ENRMTableIOSLinkBlock)block
